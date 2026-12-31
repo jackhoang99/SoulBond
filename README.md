@@ -2,6 +2,8 @@
 
 A pixel-art game for two that asks one thing: how well do you know each other?
 
+**Play it: https://soulbond-game.netlify.app**
+
 Two players join the same room from their own screens, dress up their characters, pick topics and play 15 rounds in real time. Matching answers fill a shared heart bar and earn stars to spend on furniture and outfits.
 
 ![Soulbond home screen](docs/screenshots/home.jpg)
@@ -112,7 +114,7 @@ You need Node.js, Docker and the [Supabase CLI](https://supabase.com/docs/guides
 
 To play both sides on one computer, open a second browser or a private window.
 
-> The included database policies let anyone with the publishable key read and change room data, answers and drawings. That is fine for local play. Tighten them before hosting the game for other people.
+> Guests play through anonymous sign-ins, so set `enable_anonymous_sign_ins = true` in `supabase/config.toml` (or switch it on under Authentication in a hosted project). Database rules limit each room to its own players.
 
 ## Credits
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { supabase } from "@/lib/supabase";
+import { supabase, ensureUserId } from "@/lib/supabase";
 import { topics, getRandomQuestions, fillOptionNames, Question } from "@/lib/questions";
 import {
   getRandomChallenges,
@@ -94,6 +94,20 @@ function loadSession(): { roomId: string; playerNumber: 1 | 2; roomCode: string 
   } catch {
     return null;
   }
+}
+
+// Enter an existing room with its code. The database only shows a room to
+// its players, so this must succeed before any other room query.
+async function claimSeat(code: string, playerNumber: 1 | 2): Promise<{ result: string; room?: GameRoom }> {
+  if (!(await ensureUserId())) return { result: "offline" };
+  const { data, error } = await supabase.rpc("claim_seat", { p_code: code, p_player: playerNumber });
+  if (error || !data) return { result: "offline" };
+  return data;
+}
+
+// Anonymous guest sessions are not "signed in" as far as the UI goes.
+function accountUser(user: User | null | undefined): User | null {
+  return user && !user.is_anonymous ? user : null;
 }
 
 function clearSession() {
@@ -246,15 +260,33 @@ export default function Game() {
   // room host on new rooms.
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
-      setAuthUser(session?.user ?? null);
+      setAuthUser(accountUser(session?.user));
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_evt, session) => {
-      setAuthUser(session?.user ?? null);
+      setAuthUser(accountUser(session?.user));
     });
     return () => {
       sub.subscription.unsubscribe();
     };
   }, []);
+
+  // Signing in or out mid-game changes identity, so move the seat over to
+  // the new one. Otherwise the room would become unreadable.
+  const authUserId = authUser?.id ?? null;
+  const seatUserRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (seatUserRef.current === authUserId) return;
+    seatUserRef.current = authUserId;
+    const current = roomRef.current;
+    if (!current || current.status === "personal" || !authUserId) return;
+    claimSeat(current.room_code, playerNumberRef.current).then(({ result, room: claimed }) => {
+      if (claimed) {
+        setRoom((prev) => (prev ? { ...prev, host_user_id: claimed.host_user_id } : prev));
+      } else {
+        console.error("could not move seat to account", result);
+      }
+    });
+  }, [authUserId]);
 
   // Load (or seed) the user_profile whenever auth state changes, so
   // the lobby can show persistent stars + customization.
@@ -354,11 +386,8 @@ export default function Game() {
     if (!session) return;
 
     const rejoin = async () => {
-      const { data: existingRoom } = await supabase
-        .from("game_rooms")
-        .select("*")
-        .eq("id", session.roomId)
-        .single();
+      const { result, room: existingRoom } = await claimSeat(session.roomCode, session.playerNumber);
+      if (result === "offline" || result === "slow_down") return; // keep the session for next time
 
       if (!existingRoom || existingRoom.status === "finished") {
         clearSession();
@@ -972,10 +1001,15 @@ export default function Game() {
     }
     setError("");
     const code = generateRoomCode();
+    const userId = await ensureUserId();
+    if (!userId) {
+      setError("Couldn't create room. Try again!");
+      return;
+    }
 
     const { data, error: err } = await supabase
       .from("game_rooms")
-      .insert({ room_code: code, player1_name: playerName.trim(), status: "customizing", heart_score: 10, room_tier: 1, mode, stars: 10, host_user_id: authUser?.id ?? null })
+      .insert({ room_code: code, player1_name: playerName.trim(), status: "customizing", heart_score: 10, room_tier: 1, mode, stars: 10, host_user_id: userId })
       .select()
       .single();
 
@@ -1002,65 +1036,60 @@ export default function Game() {
     }
     setError("");
     const code = roomCode.trim().toUpperCase();
-    const name = playerName.trim();
+    if (!(await ensureUserId())) {
+      setError("Couldn't connect. Try again!");
+      return;
+    }
 
-    // First, try to find the room
-    const { data: existingRoom } = await supabase
-      .from("game_rooms")
-      .select("*")
-      .eq("room_code", code)
-      .single();
-
-    if (!existingRoom) {
-      setError("Room not found!");
+    const { data: res, error: err } = await supabase.rpc("join_room", {
+      p_code: code,
+      p_name: playerName.trim(),
+    });
+    if (err || !res) {
+      setError("Couldn't join. Try again!");
+      return;
+    }
+    if (res.result === "slow_down") {
+      setError("Too many tries. Wait a few minutes!");
       return;
     }
 
     // If room is full, show pick-player screen to let them choose who
-    // they are — unless we can identify them automatically: a signed-in
-    // user rejoining a room they hosted is obviously player 1, so we
-    // skip the dialog for them.
-    if (existingRoom.player2_name) {
-      if (authUser && existingRoom.host_user_id === authUser.id) {
-        setPendingRoom(existingRoom);
-        rejoinAs(1);
-        return;
+    // they are, unless they are already known to be the host.
+    if (res.result === "full") {
+      const fullRoom = res.room as GameRoom;
+      setPendingRoom(fullRoom);
+      if (res.is_host) {
+        rejoinAs(1, fullRoom);
+      } else {
+        setStatus("pick_player");
       }
-      setPendingRoom(existingRoom);
-      setStatus("pick_player");
+      return;
+    }
+    if (res.result !== "joined") {
+      setError("Room not found!");
       return;
     }
 
-    const { data, error: err } = await supabase
-      .from("game_rooms")
-      .update({
-        player2_name: name,
-        status: "customizing",
-        player1_ready: false,
-        player2_ready: false,
-        // Stash the joiner's auth id so we can look up their played
-        // question/challenge history when the couple starts a game.
-        joiner_user_id: authUser?.id ?? null,
-      })
-      .eq("id", existingRoom.id)
-      .is("player2_name", null)
-      .select()
-      .single();
-
-    if (err) {
-      setError("Room is already full!");
-      return;
-    }
-
+    const data = res.room as GameRoom;
     setRoom(data);
     setPlayerNumber(2);
     setStatus("customizing");
     saveSession(data.id, 2, code);
   };
 
-  const rejoinAs = async (pNum: 1 | 2) => {
-    const theRoom = pendingRoom;
-    if (!theRoom) return;
+  const rejoinAs = async (pNum: 1 | 2, target: GameRoom | null = pendingRoom) => {
+    if (!target) return;
+    const { result, room: theRoom } = await claimSeat(target.room_code, pNum);
+    if (!theRoom) {
+      setError(
+        result === "seat_taken"
+          ? "That player has an account. Sign in to it to rejoin!"
+          : "Couldn't rejoin. Try again!",
+      );
+      return;
+    }
+    setError("");
 
     const code = theRoom.room_code;
     setRoom(theRoom);
@@ -2058,8 +2087,10 @@ export default function Game() {
               {pendingRoom.player2_name}
             </button>
 
+            {error && <p className="text-[9px] text-center text-coral">{error}</p>}
+
             <button
-              onClick={() => { setPendingRoom(null); setStatus("home"); }}
+              onClick={() => { setError(""); setPendingRoom(null); setStatus("home"); }}
               className="pixel-btn w-full py-2 text-[8px] lg:text-[10px] bg-gray-200 rounded"
             >
               Back

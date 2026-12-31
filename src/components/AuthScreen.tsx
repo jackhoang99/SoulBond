@@ -30,13 +30,11 @@ export default function AuthScreen({ onAuthed, onGuest, modal = false, onClose }
   const signInWithGoogle = async () => {
     setError(null);
     setLoading(true);
-    // Always land back on the live site after OAuth. Hardcoded so the
-    // redirect works even when a dev is testing from localhost (which
-    // doesn't have production env vars configured).
+    // Return to whichever address the game is being served from.
     const { error: err } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: "https://soulbond.netlify.app",
+        redirectTo: window.location.origin,
       },
     });
     setLoading(false);
@@ -57,7 +55,7 @@ export default function AuthScreen({ onAuthed, onGuest, modal = false, onClose }
     setLoading(true);
     try {
       if (tab === "signup") {
-        const { error: err } = await supabase.auth.signUp({
+        const { data: signUpData, error: err } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
@@ -69,8 +67,8 @@ export default function AuthScreen({ onAuthed, onGuest, modal = false, onClose }
           return;
         }
         // If email confirmation is on, the session won't exist yet.
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session) {
+        // (Checked on the sign-up result, as guests already have a session.)
+        if (signUpData.session) {
           onAuthed();
         } else {
           setNotice(t("auth.confirmEmail"));

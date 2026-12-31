@@ -135,39 +135,18 @@ export default function VisitRoomModal({
     setSending(true);
     const note = giftMessage.trim();
 
-    // 1. Remove the item from my inventory
-    // 2. Add it to the friend's inventory (placed=false so they can
-    //    decide where to put it via their Store)
-    // 3. Log a friend_gifts row as a notification — gift_emoji="📦"
-    //    + message=`<item_id>|<note>` encodes everything the inbox
-    //    needs to render without another migration.
-    // 4. Drop a celebratory treasure in their room too.
-    await Promise.all([
-      supabase.from("room_furniture").delete().eq("id", inv.id),
-      supabase.from("room_furniture").insert({
-        room_id: friendRoomId,
-        player_number: 1,
-        item_id: inv.item_id,
-        x: 50,
-        y: 50,
-        placed: false,
-        rotation: 0,
-      }),
-      supabase.from("friend_gifts").insert({
-        from_user: myUserId,
-        to_user: friendUserId,
-        gift_emoji: "📦",
-        message: note ? `${inv.item_id}|${note}` : inv.item_id,
-      }),
-      supabase.from("room_treasures").insert({
-        room_id: friendRoomId,
-        player_number: 1,
-        gift_type: "🎁",
-        x: 30 + Math.random() * 40,
-        y: 30 + Math.random() * 40,
-        opened: false,
-      }),
-    ]);
+    // One database call moves the item to the friend's inventory, drops a
+    // treasure in their room and logs the inbox notification.
+    const { data: sent, error } = await supabase.rpc("send_furniture_gift", {
+      p_item: inv.id,
+      p_friend: friendUserId,
+      p_note: note,
+    });
+    if (error || !sent) {
+      console.error("send_furniture_gift", error);
+      setSending(false);
+      return;
+    }
 
     // Optimistic local removal so the grid shrinks immediately.
     setInventory((prev) => prev.filter((i) => i.id !== inv.id));

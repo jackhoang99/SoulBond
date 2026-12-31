@@ -126,18 +126,14 @@ export default function FriendsPanel({ myUserId, myFriendCode, myDisplayName, on
       setError("That's your own code!");
       return;
     }
-    const { data: target } = await supabase
-      .from("user_profiles")
-      .select("user_id")
-      .eq("friend_code", code)
-      .maybeSingle();
-    if (!target) {
+    const { data: targetId } = await supabase.rpc("find_friend_code", { p_code: code });
+    if (!targetId) {
       setError("No one with that code.");
       return;
     }
     const { error: insertErr } = await supabase
       .from("friendships")
-      .insert({ requester_id: myUserId, addressee_id: target.user_id, status: "pending" });
+      .insert({ requester_id: myUserId, addressee_id: targetId, status: "pending" });
     if (insertErr) {
       // Likely the unique pair constraint — either already friends or
       // a pending request already exists in one direction.
